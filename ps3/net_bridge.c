@@ -97,7 +97,7 @@ static int32_t register_virtual_pad(void)
     lv2syscall4(574, (uint64_t)(uintptr_t)scratch,
                 (uint64_t)(uintptr_t)&handle_slot,
                 LDD_DEVICE_TYPE, LDD_CAPABILITIES);
-    (void)return_to_user_prog(int32_t);
+    (void)(int32_t)p1;
     if (handle_slot < 0)
         handle_slot = cellPadLddRegisterController();
     if (handle_slot < 0)

@@ -1,0 +1,76 @@
+name: PS3 SPRX and PKG
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ps3/**'
+      - '.github/workflows/ps3-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-to-ps3-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ps3:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch PS3DK build definitions
+        uses: actions/checkout@v4
+        with:
+          repository: FirebirdTA01/PS3DK
+          ref: v0.39.0
+          path: ps3dk
+
+      - name: Download prebuilt PPU toolchain and host tools
+        run: |
+          mkdir -p ps3dk/stage/ps3dev
+          curl -fL --retry 3 https://github.com/FirebirdTA01/PS3DK/releases/download/v0.39.0/ps3dev-ppu.tar.xz -o /tmp/ps3dev-ppu.tar.xz
+          curl -fL --retry 3 https://github.com/FirebirdTA01/PS3DK/releases/download/v0.39.0/ps3-sdk-tools-v0.39.0-linux-x86_64.tar.xz -o /tmp/ps3-sdk-tools.tar.xz
+          tar -xJf /tmp/ps3dev-ppu.tar.xz -C ps3dk/stage/ps3dev
+          tar -xJf /tmp/ps3-sdk-tools.tar.xz -C ps3dk/stage/ps3dev
+
+      - name: Install SDK headers and import stubs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ps3dk
+          source scripts/env.sh
+          ./scripts/build-sdk.sh --headers-only
+          ./scripts/build-cell-stub-archives.sh
+          ./scripts/build-sdk.sh
+
+      - name: Configure and build signed SPRX and PKG
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ps3dk
+          source scripts/env.sh
+          cd "$GITHUB_WORKSPACE/ps3"
+          cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/ps3dk/cmake/ps3-ppu-toolchain.cmake"
+          cmake --build build --parallel 2
+
+      - name: Verify and collect outputs
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          test -s ps3/build/mobile_controller.sprx
+          test -s ps3/build/mobile_controller.fake.sprx
+          test -s ps3/build/mobile_controller_launcher.pkg
+          test "$(od -An -tx1 -N4 ps3/build/mobile_controller.sprx | tr -d ' \n')" = "53434500"
+          cp ps3/build/mobile_controller.sprx out/
+          cp ps3/build/mobile_controller.fake.sprx out/
+          cp ps3/build/mobile_controller_launcher.pkg out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-to-ps3-controller-console-build
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14

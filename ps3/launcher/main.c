@@ -5,7 +5,7 @@
 #include <cell/libnetctl.h>
 #include <sysutil/msg.h>
 #include <sysutil/sysutil.h>
-#include <sysutil/sysmodule.h>
+#include <cell/sysmodule.h>
 
 static volatile int dialog_done;
 

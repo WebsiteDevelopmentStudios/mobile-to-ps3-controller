@@ -10,6 +10,7 @@
  */
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <sys/socket.h>
@@ -57,7 +58,10 @@ static float json_float(const char *json, const char *key, float fallback)
     if (!p) return fallback;
     p = strchr(p, ':');
     if (!p) return fallback;
-    return strtof(p + 1, &end) == strtof(p + 1, &end) ? strtof(p + 1, &end) : fallback;
+    {
+        float value = strtof(p + 1, &end);
+        return end == p + 1 ? fallback : value;
+    }
 }
 
 static uint32_t json_buttons(const char *json)

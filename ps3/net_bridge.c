@@ -1,70 +1,140 @@
 /*
- * Mobile-to-PS3 network input bridge.
+ * Mobile-to-PS3 VSH plugin.
+ * Receives controller packets on UDP/9021 and inserts a virtual DS3 through
+ * the libpad LDD interface. The Android button mask uses DS45_B_* flags.
  *
- * Adapter for the GPL-2.0 DS45Pad LDD implementation. The vendor source is
- * checked out at a pinned revision by the build script; this file is compiled
- * beside its ds45pad.h, config.c, sticks.c, padldd.c, util.c and hook.c.
- *
- * The Android app sends normalized axis floats and the DS45_B_* button mask
- * over UDP/9021. Stale input is released after 250 ms.
+ * LDD registration/insertion follows the GPL-2.0 PS3xPAD/DS45Pad research
+ * model. This file is a clean network adapter, not a copy of that code.
  */
-#include <stdint.h>
 #include <stddef.h>
-#include <stdio.h>
-#include <string.h>
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/process.h>
+#include <sys/lv2_syscall.h>
 #include <sys/ppu_thread.h>
 #include <sys/prx.h>
 #include <sys/timer.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <sys/time.h>
-
-#include "ds45pad.h"
+#include <cell/pad.h>
 
 SYS_MODULE_INFO(mobile_to_ps3, 0, 1, 0);
 SYS_MODULE_START(module_start);
 SYS_MODULE_STOP(module_stop);
 
 #define INPUT_PORT 9021
-#define INPUT_TIMEOUT_US 250000
 #define WORKER_STACK 0x8000
 #define WORKER_PRIORITY 1500
+#define INPUT_STALE_TICKS 25
+#define PS3_PAD_CODES 24
+#define AXIS_CENTER 128
+#define SENSOR_CENTER 512
+#define LDD_DEVICE_TYPE 5
+#define LDD_CAPABILITIES 0x3e
 
-extern ds45_config_t g_cfg;
-extern ds45_pad_t g_pads[DS45_MAX_PADS];
-extern int ldd_register(ds45_pad_t *pad);
-extern void ldd_unregister(ds45_pad_t *pad);
-extern void ldd_inject(ds45_pad_t *pad);
-extern void ds45_config_defaults(ds45_config_t *cfg);
-extern void sticks_cal_defaults(ds45_stickcal_t *cal);
-extern void sticks_load(void);
+/* Normalized DS45 button bits from docs/controller-protocol.md. */
+#define B_CROSS     0x00000001u
+#define B_CIRCLE    0x00000002u
+#define B_SQUARE    0x00000004u
+#define B_TRIANGLE  0x00000008u
+#define B_L1        0x00000010u
+#define B_R1        0x00000020u
+#define B_L2        0x00000040u
+#define B_R2        0x00000080u
+#define B_SELECT    0x00000100u
+#define B_START     0x00000200u
+#define B_L3        0x00000400u
+#define B_R3        0x00000800u
+#define B_UP        0x00008000u
+#define B_RIGHT     0x00010000u
+#define B_DOWN      0x00020000u
+#define B_LEFT      0x00040000u
 
-static sys_ppu_thread_t worker_id;
-static volatile int stopping;
-static int input_socket = -1;
-static uint64_t last_packet_us;
+static volatile uint32_t g_stopping;
+static sys_ppu_thread_t g_worker;
+static int g_socket = -1;
+static int32_t g_pad_handle = -1;
+static int32_t g_pad_port = -1;
+static uint32_t g_stale_ticks = INPUT_STALE_TICKS + 1;
 
-static float json_float(const char *json, const char *key, float fallback)
+struct stop_option {
+    uint64_t size, command, entry, result, entry2;
+};
+
+static uint32_t entry_is_bare(uint64_t ret)
 {
-    char needle[12];
-    const char *p;
-    char *end;
-    int n = snprintf(needle, sizeof(needle), "\"%s\"", key);
-    if (n <= 0 || n >= (int)sizeof(needle)) return fallback;
-    p = strstr(json, needle);
-    if (!p) return fallback;
-    p = strchr(p, ':');
-    if (!p) return fallback;
-    {
-        float value = strtof(p + 1, &end);
-        return end == p + 1 ? fallback : value;
-    }
+    uint64_t tp;
+    __asm__ volatile("mr %0,13" : "=r"(tp));
+    return ret == 0 || (ret & 3) != 0 || (uint32_t)ret == 0xBADADD00u ||
+           tp < 0x7000ull || tp > 0xffffffffull;
 }
 
-static uint32_t json_buttons(const char *json)
+static void __attribute__((noreturn)) bare_exit(uint64_t code)
+{
+    lv2syscall1(41, code);
+    __builtin_unreachable();
+}
+
+static void report_stopped(void)
+{
+    struct stop_option opt = { sizeof(opt), 2, 0, 0, 0 };
+    int32_t id;
+    lv2syscall1(461, (uint64_t)(uintptr_t)&g_stopping);
+    id = (int32_t)p1;
+    if (id >= 0)
+        lv2syscall3(482, (uint64_t)(uint32_t)id, 0, (uint64_t)(uintptr_t)&opt);
+}
+
+static int32_t register_virtual_pad(void)
+{
+    uint8_t scratch[0x114];
+    volatile int32_t handle_slot = -1;
+    system_call_4(574, (uint64_t)(uintptr_t)scratch,
+                  (uint64_t)(uintptr_t)&handle_slot,
+                  LDD_DEVICE_TYPE, LDD_CAPABILITIES);
+    if (handle_slot < 0)
+        handle_slot = cellPadLddRegisterController();
+    if (handle_slot < 0)
+        return (int32_t)handle_slot;
+
+    g_pad_handle = handle_slot;
+    g_pad_port = cellPadLddGetPortNo(g_pad_handle);
+    if (g_pad_port < 0 || g_pad_port >= 7) {
+        cellPadLddUnregisterController(g_pad_handle);
+        g_pad_handle = -1;
+        g_pad_port = -1;
+        return -1;
+    }
+
+    cellPadSetPortSetting((uint32_t)g_pad_port,
+                          CELL_PAD_SETTING_PRESS_ON | CELL_PAD_SETTING_SENSOR_ON);
+    {
+        uint32_t mode = 1;
+        system_call_4(573, (uint64_t)g_pad_handle, 0x100,
+                      (uint64_t)(uintptr_t)&mode, 4);
+    }
+    return 0;
+}
+
+static float packet_float(const char *json, const char *key, float fallback)
+{
+    char token[12];
+    const char *p;
+    char *end;
+    int n = snprintf(token, sizeof(token), "\"%s\"", key);
+    float value;
+    if (n <= 0 || n >= (int)sizeof(token)) return fallback;
+    p = strstr(json, token);
+    if (!p || !(p = strchr(p, ':'))) return fallback;
+    value = strtof(p + 1, &end);
+    return end == p + 1 ? fallback : value;
+}
+
+static uint32_t packet_buttons(const char *json)
 {
     const char *p = strstr(json, "\"buttons\"");
     if (!p || !(p = strchr(p, ':'))) return 0;
@@ -73,43 +143,75 @@ static uint32_t json_buttons(const char *json)
 
 static uint8_t axis_byte(float value)
 {
-    int v;
+    int n;
     if (value < -1.0f) value = -1.0f;
     if (value > 1.0f) value = 1.0f;
-    v = 128 + (int)(value * 127.0f);
-    if (v < 0) v = 0;
-    if (v > 255) v = 255;
-    return (uint8_t)v;
+    n = AXIS_CENTER + (int)(value * 127.0f);
+    if (n < 0) n = 0;
+    if (n > 255) n = 255;
+    return (uint8_t)n;
 }
 
-static void release_input(ds45_state_t *state)
+static void build_pad_data(CellPadData *data, const char *json)
 {
-    state->buttons = 0;
-    state->lx = state->ly = state->rx = state->ry = 0x80;
-    state->l2 = state->r2 = 0;
-    state->valid = 1;
-    state->sticks_valid = 1;
+    uint32_t b = packet_buttons(json);
+    uint16_t d1 = 0, d2 = 0;
+    memset(data, 0, sizeof(*data));
+    data->len = PS3_PAD_CODES;
+
+    if (b & B_SELECT) d1 |= 0x0001;
+    if (b & B_L3) d1 |= 0x0002;
+    if (b & B_R3) d1 |= 0x0004;
+    if (b & B_START) d1 |= 0x0008;
+    if (b & B_UP) d1 |= 0x0010;
+    if (b & B_RIGHT) d1 |= 0x0020;
+    if (b & B_DOWN) d1 |= 0x0040;
+    if (b & B_LEFT) d1 |= 0x0080;
+
+    if (b & B_L2) d2 |= 0x0001;
+    if (b & B_R2) d2 |= 0x0002;
+    if (b & B_L1) d2 |= 0x0004;
+    if (b & B_R1) d2 |= 0x0008;
+    if (b & B_TRIANGLE) d2 |= 0x0010;
+    if (b & B_CIRCLE) d2 |= 0x0020;
+    if (b & B_CROSS) d2 |= 0x0040;
+    if (b & B_SQUARE) d2 |= 0x0080;
+
+    data->button[2] = d1;
+    data->button[3] = d2;
+    data->button[4] = axis_byte(packet_float(json, "rx", 0.0f));
+    data->button[5] = axis_byte(packet_float(json, "ry", 0.0f));
+    data->button[6] = axis_byte(packet_float(json, "lx", 0.0f));
+    data->button[7] = axis_byte(packet_float(json, "ly", 0.0f));
+    data->button[8] = (b & B_RIGHT) ? 255 : 0;
+    data->button[9] = (b & B_LEFT) ? 255 : 0;
+    data->button[10] = (b & B_UP) ? 255 : 0;
+    data->button[11] = (b & B_DOWN) ? 255 : 0;
+    data->button[12] = (b & B_TRIANGLE) ? 255 : 0;
+    data->button[13] = (b & B_CIRCLE) ? 255 : 0;
+    data->button[14] = (b & B_CROSS) ? 255 : 0;
+    data->button[15] = (b & B_SQUARE) ? 255 : 0;
+    data->button[16] = (b & B_L1) ? 255 : 0;
+    data->button[17] = (b & B_R1) ? 255 : 0;
+    data->button[18] = (b & B_L2) ? 255 : 0;
+    data->button[19] = (b & B_R2) ? 255 : 0;
+    data->button[20] = SENSOR_CENTER;
+    data->button[21] = SENSOR_CENTER;
+    data->button[22] = SENSOR_CENTER;
+    data->button[23] = SENSOR_CENTER;
 }
 
-static void apply_packet(const char *json)
+static void inject_released_state(void)
 {
-    ds45_state_t *state = &g_pads[0].state;
-    float lx = json_float(json, "lx", 0.0f);
-    float ly = json_float(json, "ly", 0.0f);
-    float rx = json_float(json, "rx", 0.0f);
-    float ry = json_float(json, "ry", 0.0f);
-    uint32_t buttons = json_buttons(json);
-
-    state->lx = axis_byte(lx);
-    state->ly = axis_byte(ly);
-    state->rx = axis_byte(rx);
-    state->ry = axis_byte(ry);
-    state->buttons = buttons;
-    state->l2 = (buttons & DS45_B_L2) ? 255 : 0;
-    state->r2 = (buttons & DS45_B_R2) ? 255 : 0;
-    state->valid = 1;
-    state->sticks_valid = 1;
-    last_packet_us = sys_time_get_system_time();
+    CellPadData data;
+    memset(&data, 0, sizeof(data));
+    data.len = PS3_PAD_CODES;
+    data.button[4] = data.button[5] = AXIS_CENTER;
+    data.button[6] = data.button[7] = AXIS_CENTER;
+    data.button[20] = data.button[21] = SENSOR_CENTER;
+    data.button[22] = data.button[23] = SENSOR_CENTER;
+    if (g_pad_handle >= 0)
+        cellPadLddDataInsert(g_pad_handle, &data);
 }
 
 static void network_worker(uint64_t arg)
@@ -119,10 +221,17 @@ static void network_worker(uint64_t arg)
     char packet[256];
     (void)arg;
 
-    input_socket = socket(AF_INET, SOCK_DGRAM, 0);
-    if (input_socket < 0) {
-        ds45_boot_mark("mobile_udp_socket_failed");
-        sys_ppu_thread_exit(0);
+    if (register_virtual_pad() != 0) {
+        sys_ppu_thread_exit(1);
+        return;
+    }
+
+    g_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (g_socket < 0) {
+        inject_released_state();
+        cellPadLddUnregisterController(g_pad_handle);
+        g_pad_handle = -1;
+        sys_ppu_thread_exit(2);
         return;
     }
 
@@ -131,90 +240,69 @@ static void network_worker(uint64_t arg)
     local.sin_family = AF_INET;
     local.sin_port = htons(INPUT_PORT);
     local.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (bind(input_socket, (struct sockaddr *)&local, sizeof(local)) < 0) {
-        ds45_boot_mark("mobile_udp_bind_failed");
-        socketclose(input_socket);
-        input_socket = -1;
-        sys_ppu_thread_exit(0);
+    if (bind(g_socket, (struct sockaddr *)&local, sizeof(local)) < 0) {
+        socketclose(g_socket);
+        g_socket = -1;
+        cellPadLddUnregisterController(g_pad_handle);
+        g_pad_handle = -1;
+        sys_ppu_thread_exit(3);
         return;
     }
 
     timeout.tv_sec = 0;
     timeout.tv_usec = 10000;
-    setsockopt(input_socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    ds45_boot_mark("mobile_udp_ready");
+    setsockopt(g_socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
-    while (!stopping) {
-        int received = (int)recvfrom(input_socket, packet, sizeof(packet)-1, 0, NULL, NULL);
+    while (!__atomic_load_n(&g_stopping, __ATOMIC_ACQUIRE)) {
+        int received = (int)recvfrom(g_socket, packet, sizeof(packet)-1, 0, NULL, NULL);
         if (received > 0) {
+            CellPadData data;
             packet[received] = 0;
-            if (strstr(packet, "\"v\":1") != NULL)
-                apply_packet(packet);
+            if (strstr(packet, "\"v\":1") != NULL) {
+                build_pad_data(&data, packet);
+                cellPadLddDataInsert(g_pad_handle, &data);
+                g_stale_ticks = 0;
+            }
+        } else if (g_stale_ticks < INPUT_STALE_TICKS + 1) {
+            g_stale_ticks++;
         }
 
-        if (last_packet_us == 0 ||
-            sys_time_get_system_time() - last_packet_us > INPUT_TIMEOUT_US)
-            release_input(&g_pads[0].state);
-
-        ldd_inject(&g_pads[0]);
+        if (g_stale_ticks > INPUT_STALE_TICKS)
+            inject_released_state();
         sys_timer_usleep(10000);
     }
 
-    release_input(&g_pads[0].state);
-    ldd_inject(&g_pads[0]);
-    if (input_socket >= 0) socketclose(input_socket);
-    input_socket = -1;
+    inject_released_state();
+    if (g_socket >= 0) socketclose(g_socket);
+    g_socket = -1;
+    if (g_pad_handle >= 0) cellPadLddUnregisterController(g_pad_handle);
+    g_pad_handle = -1;
     sys_ppu_thread_exit(0);
 }
 
 int module_start(size_t args, void *argp)
 {
-    ds45_pad_t *pad = &g_pads[0];
+    int bare = entry_is_bare((uint64_t)(uintptr_t)__builtin_return_address(0));
     int rc;
     (void)args; (void)argp;
-
-    stopping = 0;
-    ds45_config_defaults(&g_cfg);
-    g_cfg.max_pads = 1;
-    g_cfg.insert_into_game = 1;
-    g_cfg.ps_only = 0;
-    memset(g_pads, 0, sizeof(g_pads));
-    pad->handle = -1;
-    pad->port = -1;
-    pad->src_port = -1;
-    pad->dev_id = -1;
-    pad->c_pipe = pad->i_pipe = pad->o_pipe = -1;
-    pad->in_use = 1;
-    pad->link = DS45_LINK_USB;
-    sticks_cal_defaults(&pad->cal);
-    release_input(&pad->state);
-    sticks_load();
-
-    if (ldd_register(pad) != 0) {
-        ds45_boot_mark("mobile_ldd_register_failed");
-        return SYS_PRX_NO_RESIDENT;
-    }
-
-    rc = sys_ppu_thread_create(&worker_id, network_worker, 0,
-                               WORKER_PRIORITY, WORKER_STACK,
-                               SYS_PPU_THREAD_CREATE_JOINABLE,
-                               "mobile_ps3_udp");
-    if (rc != 0) {
-        ldd_unregister(pad);
-        return SYS_PRX_NO_RESIDENT;
-    }
-    ds45_boot_mark("mobile_controller_loaded");
-    return SYS_PRX_RESIDENT;
+    __atomic_store_n(&g_stopping, 0, __ATOMIC_RELEASE);
+    rc = sys_ppu_thread_create(&g_worker, network_worker, 0, WORKER_PRIORITY,
+                               WORKER_STACK, SYS_PPU_THREAD_CREATE_JOINABLE,
+                               "mobile_ps3_input");
+    if (bare) bare_exit(rc == 0 ? SYS_PRX_RESIDENT : SYS_PRX_NO_RESIDENT);
+    return rc == 0 ? SYS_PRX_RESIDENT : SYS_PRX_NO_RESIDENT;
 }
 
 int module_stop(size_t args, void *argp)
 {
-    uint64_t exit_code = 0;
+    int bare = entry_is_bare((uint64_t)(uintptr_t)__builtin_return_address(0));
+    uint64_t result = 0;
     (void)args; (void)argp;
-    stopping = 1;
-    sys_ppu_thread_join(worker_id, &exit_code);
-    if (g_pads[0].handle >= 0)
-        ldd_unregister(&g_pads[0]);
-    ds45_boot_mark("mobile_controller_unloaded");
+    __atomic_store_n(&g_stopping, 1, __ATOMIC_RELEASE);
+    sys_ppu_thread_join(g_worker, &result);
+    if (bare) {
+        report_stopped();
+        bare_exit(SYS_PRX_STOP_OK);
+    }
     return SYS_PRX_STOP_OK;
 }

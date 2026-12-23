@@ -31,13 +31,19 @@ jobs:
       - name: Download prebuilt PPU, SPU and host toolchains
         run: |
           set -euo pipefail
-          mkdir -p ps3dk/stage/ps3dev
+          mkdir -p ps3dk/stage/ps3dev/bin /tmp/ps3-host-tools
           curl -fL --retry 3 https://github.com/FirebirdTA01/PS3DK/releases/download/v0.39.0/ps3dev-ppu.tar.xz -o /tmp/ps3dev-ppu.tar.xz
           curl -fL --retry 3 https://github.com/FirebirdTA01/PS3DK/releases/download/v0.39.0/ps3dev-spu.tar.xz -o /tmp/ps3dev-spu.tar.xz
           curl -fL --retry 3 https://github.com/FirebirdTA01/PS3DK/releases/download/v0.39.0/ps3-sdk-tools-v0.39.0-linux-x86_64.tar.xz -o /tmp/ps3-sdk-tools.tar.xz
-          tar -xJf /tmp/ps3dev-ppu.tar.xz -C ps3dk/stage/ps3dev
-          tar -xJf /tmp/ps3dev-spu.tar.xz -C ps3dk/stage/ps3dev
-          tar -xJf /tmp/ps3-sdk-tools.tar.xz -C ps3dk/stage/ps3dev
+          # The toolchain archives already contain the ps3dev/ prefix.
+          tar -xJf /tmp/ps3dev-ppu.tar.xz -C ps3dk/stage
+          tar -xJf /tmp/ps3dev-spu.tar.xz -C ps3dk/stage
+          # The host-tools archive has a versioned wrapper directory; install
+          # its bin/ payload into the expected $PS3DEV/bin location.
+          tar -xJf /tmp/ps3-sdk-tools.tar.xz -C /tmp/ps3-host-tools
+          tools_root="$(find /tmp/ps3-host-tools -mindepth 1 -maxdepth 1 -type d | head -n1)"
+          test -d "$tools_root/bin"
+          cp -a "$tools_root/bin/." ps3dk/stage/ps3dev/bin/
 
       - name: Bootstrap and install PSL1GHT runtime
         shell: bash

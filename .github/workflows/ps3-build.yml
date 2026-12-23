@@ -45,6 +45,11 @@ jobs:
           test -d "$tools_root/bin"
           cp -a "$tools_root/bin/." ps3dk/stage/ps3dev/bin/
 
+      - name: Install PSL1GHT host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libelf-dev
+
       - name: Bootstrap and install PSL1GHT runtime
         shell: bash
         run: |

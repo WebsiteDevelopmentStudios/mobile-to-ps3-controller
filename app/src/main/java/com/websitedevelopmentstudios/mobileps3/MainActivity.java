@@ -188,21 +188,27 @@ public final class MainActivity extends Activity {
             c.drawText(label,x,y+stickRadius+18,paint);
         }
 
+        private boolean near(float x,float y,float cx,float cy,float r) {
+            float dx=x-cx, dy=y-cy;
+            return dx*dx+dy*dy <= r*r;
+        }
         private int hitButton(float x,float y) {
-            float w=getWidth(), h=getHeight();
-            if (x < w*.34f && y < h*.57f) {
-                if (y < h*.44f) return 1;
-                if (y > h*.50f) return 2;
-                return x < w*.19f ? 4 : 8;
-            }
-            if (x > w*.66f && y < h*.70f) {
-                if (y < h*.45f) return 16;
-                if (x > w*.82f) return 32;
-                if (x < w*.78f) return 64;
-                return 128;
-            }
-            if (y < h*.20f) return x < w*.5f ? 256 : 512;
-            if (y < h*.34f) return x < w*.5f ? 1024 : 2048;
+            float w=getWidth(), h=getHeight(), r=w*.043f;
+            // Bits match the PS3 LDD bridge's DS45_B_* input flags.
+            if (near(x,y,w*.19f,h*.39f,r)) return 0x00008000; // D-pad up
+            if (near(x,y,w*.19f,h*.54f,r)) return 0x00020000; // D-pad down
+            if (near(x,y,w*.12f,h*.465f,r)) return 0x00040000; // D-pad left
+            if (near(x,y,w*.26f,h*.465f,r)) return 0x00010000; // D-pad right
+            if (near(x,y,w*.81f,h*.39f,r)) return 0x00000008; // Triangle
+            if (near(x,y,w*.88f,h*.51f,r)) return 0x00000002; // Circle
+            if (near(x,y,w*.74f,h*.51f,r)) return 0x00000004; // Square
+            if (near(x,y,w*.81f,h*.63f,r)) return 0x00000001; // Cross
+            if (y > h*.245f && y < h*.315f && x > w*.065f && x < w*.175f)
+                return x < w*.12f ? 0x00000040 : 0x00000010; // L2 / L1
+            if (y > h*.245f && y < h*.315f && x > w*.825f && x < w*.935f)
+                return x < w*.88f ? 0x00000080 : 0x00000020; // R2 / R1
+            if (y < h*.145f && x > w*.39f && x < w*.48f) return 0x00000100; // Select
+            if (y < h*.145f && x > w*.52f && x < w*.61f) return 0x00000200; // Start
             return 0;
         }
         private void recomputeButtons() {

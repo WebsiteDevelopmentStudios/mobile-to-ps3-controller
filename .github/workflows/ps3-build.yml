@@ -17,7 +17,7 @@ concurrency:
 jobs:
   ps3:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -28,15 +28,27 @@ jobs:
           ref: v0.39.0
           path: ps3dk
 
-      - name: Download prebuilt PPU toolchain and host tools
+      - name: Download prebuilt PPU, SPU and host toolchains
         run: |
+          set -euo pipefail
           mkdir -p ps3dk/stage/ps3dev
           curl -fL --retry 3 https://github.com/FirebirdTA01/PS3DK/releases/download/v0.39.0/ps3dev-ppu.tar.xz -o /tmp/ps3dev-ppu.tar.xz
+          curl -fL --retry 3 https://github.com/FirebirdTA01/PS3DK/releases/download/v0.39.0/ps3dev-spu.tar.xz -o /tmp/ps3dev-spu.tar.xz
           curl -fL --retry 3 https://github.com/FirebirdTA01/PS3DK/releases/download/v0.39.0/ps3-sdk-tools-v0.39.0-linux-x86_64.tar.xz -o /tmp/ps3-sdk-tools.tar.xz
           tar -xJf /tmp/ps3dev-ppu.tar.xz -C ps3dk/stage/ps3dev
+          tar -xJf /tmp/ps3dev-spu.tar.xz -C ps3dk/stage/ps3dev
           tar -xJf /tmp/ps3-sdk-tools.tar.xz -C ps3dk/stage/ps3dev
 
-      - name: Install SDK headers and import stubs
+      - name: Bootstrap and install PSL1GHT runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ps3dk
+          source scripts/env.sh
+          ./scripts/bootstrap.sh
+          ./scripts/build-psl1ght.sh
+
+      - name: Install SDK headers, import stubs and runtime
         shell: bash
         run: |
           set -euo pipefail
@@ -44,7 +56,7 @@ jobs:
           source scripts/env.sh
           ./scripts/build-sdk.sh --headers-only
           ./scripts/build-cell-stub-archives.sh
-          ./scripts/build-sdk.sh
+          ./scripts/build-sdk.sh --no-host-tools
 
       - name: Configure and build signed SPRX and PKG
         shell: bash

@@ -94,9 +94,10 @@ static int32_t register_virtual_pad(void)
 {
     uint8_t scratch[0x114];
     volatile int32_t handle_slot = -1;
-    system_call_4(574, (uint64_t)(uintptr_t)scratch,
-                  (uint64_t)(uintptr_t)&handle_slot,
-                  LDD_DEVICE_TYPE, LDD_CAPABILITIES);
+    lv2syscall4(574, (uint64_t)(uintptr_t)scratch,
+                (uint64_t)(uintptr_t)&handle_slot,
+                LDD_DEVICE_TYPE, LDD_CAPABILITIES);
+    (void)return_to_user_prog(int32_t);
     if (handle_slot < 0)
         handle_slot = cellPadLddRegisterController();
     if (handle_slot < 0)
@@ -115,8 +116,9 @@ static int32_t register_virtual_pad(void)
                           CELL_PAD_SETTING_PRESS_ON | CELL_PAD_SETTING_SENSOR_ON);
     {
         uint32_t mode = 1;
-        system_call_4(573, (uint64_t)g_pad_handle, 0x100,
-                      (uint64_t)(uintptr_t)&mode, 4);
+        lv2syscall4(573, (uint64_t)g_pad_handle, 0x100,
+                    (uint64_t)(uintptr_t)&mode, 4);
+        (void)return_to_user_prog(int32_t);
     }
     return 0;
 }

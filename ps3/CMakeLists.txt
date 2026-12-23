@@ -22,7 +22,7 @@ ps3_add_prx(mobile_controller_plugin
 add_executable(mobile_controller_launcher launcher/main.c)
 target_compile_features(mobile_controller_launcher PRIVATE c_std_11)
 target_compile_options(mobile_controller_launcher PRIVATE -Wall -Wextra)
-target_link_libraries(mobile_controller_launcher PRIVATE sysutil netctl_stub)
+target_link_libraries(mobile_controller_launcher PRIVATE sysutil netctl_stub sysmodule_stub)
 ps3_add_self(mobile_controller_launcher)
 
 set(PKG_FILES "${CMAKE_CURRENT_BINARY_DIR}/pkg_files")

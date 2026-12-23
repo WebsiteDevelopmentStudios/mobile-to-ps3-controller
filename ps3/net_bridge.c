@@ -30,7 +30,7 @@ SYS_MODULE_STOP(module_stop);
 #define INPUT_PORT 9021
 #define WORKER_STACK 0x8000
 #define WORKER_PRIORITY 1500
-#define INPUT_STALE_TICKS 25
+#define INPUT_STALE_TICKS 13
 #define PS3_PAD_CODES 24
 #define AXIS_CENTER 128
 #define SENSOR_CENTER 512
@@ -94,10 +94,12 @@ static int32_t register_virtual_pad(void)
 {
     uint8_t scratch[0x114];
     volatile int32_t handle_slot = -1;
+    memset(scratch, 0, sizeof(scratch));
     lv2syscall4(574, (uint64_t)(uintptr_t)scratch,
                 (uint64_t)(uintptr_t)&handle_slot,
                 LDD_DEVICE_TYPE, LDD_CAPABILITIES);
     (void)(int32_t)p1;
+    sys_timer_usleep(10000);
     if (handle_slot < 0)
         handle_slot = cellPadLddRegisterController();
     if (handle_slot < 0)

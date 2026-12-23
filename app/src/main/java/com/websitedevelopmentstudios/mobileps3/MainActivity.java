@@ -156,10 +156,11 @@ public final class MainActivity extends Activity {
             drawPill(c,w*.88f,h*.28f,"R1 / R2");
             drawKey(c,w*.43f,h*.105f,"SELECT",19);
             drawKey(c,w*.57f,h*.105f,"START",19);
-            drawKey(c,w*.19f,h*.39f,"▲",22); drawKey(c,w*.19f,h*.54f,"▼",22);
-            drawKey(c,w*.12f,h*.465f,"◀",22); drawKey(c,w*.26f,h*.465f,"▶",22);
-            drawKey(c,w*.81f,h*.39f,"△",24); drawKey(c,w*.88f,h*.51f,"○",24);
-            drawKey(c,w*.74f,h*.51f,"□",24); drawKey(c,w*.81f,h*.63f,"×",24);
+            float keyRadius = Math.max(22f, Math.min(h*.035f, w*.025f));
+            drawKey(c,w*.19f,h*.39f,"▲",keyRadius); drawKey(c,w*.19f,h*.54f,"▼",keyRadius);
+            drawKey(c,w*.12f,h*.465f,"◀",keyRadius); drawKey(c,w*.26f,h*.465f,"▶",keyRadius);
+            drawKey(c,w*.81f,h*.39f,"△",keyRadius); drawKey(c,w*.88f,h*.51f,"○",keyRadius);
+            drawKey(c,w*.74f,h*.51f,"□",keyRadius); drawKey(c,w*.81f,h*.63f,"×",keyRadius);
             drawStick(c,0,"MOVE"); drawStick(c,1,"LOOK");
         }
 
@@ -174,7 +175,7 @@ public final class MainActivity extends Activity {
         private void drawPill(Canvas c,float x,float y,String label) {
             paint.setColor(Color.rgb(59,62,69));
             c.drawRoundRect(new RectF(x-53,y-18,x+53,y+18),12,12,paint);
-            paint.setColor(Color.WHITE); paint.setTextSize(12); paint.setTextAlign(Paint.Align.CENTER);
+            paint.setColor(Color.WHITE); paint.setTextSize(Math.max(12f,getHeight()*.016f)); paint.setTextAlign(Paint.Align.CENTER);
             c.drawText(label,x,y+4,paint);
         }
         private void drawStick(Canvas c,int index,String label) {
@@ -193,7 +194,7 @@ public final class MainActivity extends Activity {
             return dx*dx+dy*dy <= r*r;
         }
         private int hitButton(float x,float y) {
-            float w=getWidth(), h=getHeight(), r=w*.043f;
+            float w=getWidth(), h=getHeight(), r=Math.max(28f,Math.min(h*.055f,w*.03f));
             // Bits match the PS3 LDD bridge's DS45_B_* input flags.
             if (near(x,y,w*.19f,h*.39f,r)) return 0x00008000; // D-pad up
             if (near(x,y,w*.19f,h*.54f,r)) return 0x00020000; // D-pad down

@@ -1,0 +1,19 @@
+library: sys_net
+module: sys_net
+version: 1
+exports:
+  - name: socket
+    nid: 0x9c056962
+    signature: 'int socket(int domain, int type, int protocol);'
+  - name: bind
+    nid: 0xb0a59804
+    signature: 'int bind(int socket, const struct sockaddr *address, unsigned int address_len);'
+  - name: recvfrom
+    nid: 0x1f953b9f
+    signature: 'int recvfrom(int socket, void *buffer, unsigned int length, int flags, struct sockaddr *address, unsigned int *address_len);'
+  - name: setsockopt
+    nid: 0x88f03575
+    signature: 'int setsockopt(int socket, int level, int option_name, const void *option_value, unsigned int option_len);'
+  - name: socketclose
+    nid: 0x6db6e8cd
+    signature: 'int socketclose(int socket);'
